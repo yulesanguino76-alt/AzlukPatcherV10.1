@@ -1,4 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!--
+  AzlukPatcher V10.2 — AndroidManifest additions
+  
+  Add these inside <manifest> (before <application>):
+-->
+
+<!-- FOREGROUND SERVICE permissions — required for PatchService -->
+<!--
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+-->
+
+<!--
+  Add this inside <application>:
+-->
+
+<!--
+<service
+    android:name=".service.PatchService"
+    android:exported="false"
+    android:foregroundServiceType="dataSync" />
+-->
+
+<!--
+  COMPLETE AndroidManifest.xml for reference:
+-->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
@@ -9,6 +35,9 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:ignore="QueryAllPackagesPermission" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- NEW: For PatchService foreground -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <application
         android:allowBackup="false"
@@ -33,6 +62,7 @@
             </intent-filter>
         </activity>
 
+        <!-- Silent install result receiver -->
         <receiver
             android:name=".ui.InstallReceiver"
             android:exported="false">
@@ -40,6 +70,12 @@
                 <action android:name="com.azluk.patcher.INSTALL_RESULT" />
             </intent-filter>
         </receiver>
+
+        <!-- NEW: Background patch service -->
+        <service
+            android:name=".service.PatchService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
