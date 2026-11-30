@@ -26,16 +26,19 @@ import kotlinx.coroutines.delay
 
 @Composable
 fun SplashScreen(profile: SystemProfile, onComplete: () -> Unit) {
-    val inf = rememberInfiniteTransition(label = "splash")
 
-    val pulse by inf.animateFloat(0.3f, 1f,
+    val inf = rememberInfiniteTransition(label = "splash")
+    val pulse    by inf.animateFloat(0.3f, 1f,
         infiniteRepeatable(tween(1200, easing = FastOutSlowInEasing), RepeatMode.Reverse), "pulse")
-    val ring1 by inf.animateFloat(0f, 1f,
-        infiniteRepeatable(tween(2000, easing = LinearEasing), RepeatMode.Restart), "ring1")
-    val ring2 by inf.animateFloat(0f, 1f,
-        infiniteRepeatable(tween(2800, easing = LinearEasing), RepeatMode.Restart), "ring2")
+    val ring1    by inf.animateFloat(0f, 1f,
+        infiniteRepeatable(tween(2200, easing = LinearEasing), RepeatMode.Restart), "ring1")
+    val ring2    by inf.animateFloat(0f, 1f,
+        infiniteRepeatable(tween(3100, easing = LinearEasing), RepeatMode.Restart), "ring2")
     val scanline by inf.animateFloat(0f, 1f,
         infiniteRepeatable(tween(2500, easing = LinearEasing), RepeatMode.Restart), "scan")
+    // Orbit ring rotation
+    val orbit    by inf.animateFloat(0f, 360f,
+        infiniteRepeatable(tween(6000, easing = LinearEasing), RepeatMode.Restart), "orbit")
 
     LaunchedEffect(profile.isReady) {
         if (profile.isReady) { delay(900); onComplete() }
@@ -46,15 +49,15 @@ fun SplashScreen(profile: SystemProfile, onComplete: () -> Unit) {
             .fillMaxSize()
             .background(VoidBlack)
             .drawBehind {
-                // Radial glow behind logo
+                // Global ambient glow — matches logo aura
                 drawCircle(
                     brush  = Brush.radialGradient(
-                        listOf(NeonBlue.copy(pulse * 0.15f), Color.Transparent),
-                        radius = size.minDimension * 0.6f,
-                        center = Offset(size.width * 0.5f, size.height * 0.3f)
+                        listOf(NeonBlue.copy(pulse * 0.12f), Color.Transparent),
+                        radius = size.minDimension * 0.65f,
+                        center = Offset(size.width * 0.5f, size.height * 0.28f)
                     ),
-                    radius = size.minDimension * 0.6f,
-                    center = Offset(size.width * 0.5f, size.height * 0.3f)
+                    radius = size.minDimension * 0.65f,
+                    center = Offset(size.width * 0.5f, size.height * 0.28f)
                 )
                 // Scanlines
                 val lh = 3.dp.toPx(); val gap = 7.dp.toPx()
@@ -67,15 +70,19 @@ fun SplashScreen(profile: SystemProfile, onComplete: () -> Unit) {
             },
         contentAlignment = Alignment.Center
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(0.dp)
+        ) {
 
-            // ── Logo with neon rings ──────────────────────────────────────────
-            Box(Modifier.size(180.dp), contentAlignment = Alignment.Center) {
-                // Expanding ring 1
+            // ── Logo section ──────────────────────────────────────────────────
+            Box(Modifier.size(200.dp), contentAlignment = Alignment.Center) {
+
+                // Ring 1 — expanding neon blue
                 Box(
                     Modifier
-                        .size((120 + ring1 * 60).dp)
-                        .alpha((1f - ring1) * 0.5f)
+                        .size((130 + ring1 * 70).dp)
+                        .alpha((1f - ring1) * 0.6f)
                         .drawBehind {
                             drawCircle(
                                 color = NeonBlueMid,
@@ -84,10 +91,11 @@ fun SplashScreen(profile: SystemProfile, onComplete: () -> Unit) {
                             )
                         }
                 )
-                // Expanding ring 2
+
+                // Ring 2 — expanding cyan, offset phase
                 Box(
                     Modifier
-                        .size((100 + ring2 * 80).dp)
+                        .size((110 + ring2 * 90).dp)
                         .alpha((1f - ring2) * 0.4f)
                         .drawBehind {
                             drawCircle(
@@ -97,44 +105,85 @@ fun SplashScreen(profile: SystemProfile, onComplete: () -> Unit) {
                             )
                         }
                 )
-                // Glow behind logo
+
+                // Orbit ellipse — rotates around logo
                 Box(
                     Modifier
-                        .size(120.dp)
+                        .size(160.dp)
+                        .rotate(orbit)
+                        .drawBehind {
+                            drawOval(
+                                color  = NeonBlueMid.copy(pulse * 0.5f),
+                                style  = Stroke(1.dp.toPx()),
+                                size   = Size(size.width, size.height * 0.35f),
+                                topLeft = Offset(0f, size.height * 0.325f)
+                            )
+                        }
+                )
+
+                // Core glow behind logo
+                Box(
+                    Modifier
+                        .size(130.dp)
                         .drawBehind {
                             drawCircle(
                                 brush  = Brush.radialGradient(
-                                    listOf(NeonBlueMid.copy(pulse * 0.4f), Color.Transparent)
+                                    listOf(NeonBlueMid.copy(pulse * 0.45f), NeonBlue.copy(pulse * 0.1f), Color.Transparent)
                                 ),
                                 radius = size.minDimension
                             )
                         }
                 )
-                // Logo — static, no rotation
+
+                // ── TRANSPARENT LOGO — static, no rotation ────────────────
                 Image(
-                    painter            = painterResource(R.mipmap.ic_launcher_foreground),
+                    painter            = painterResource(R.drawable.azluk_logo_transparent),
                     contentDescription = "AzlukPatcher",
-                    modifier           = Modifier.size(110.dp)
+                    modifier           = Modifier.size(120.dp)
                 )
+
+                // Crown sparkles (small diamond shapes at corners)
+                val sparkleAlpha by inf.animateFloat(0f, 1f,
+                    infiniteRepeatable(tween(800, easing = FastOutSlowInEasing), RepeatMode.Reverse), "sp")
+
+                listOf(
+                    Offset(-55f, -60f), Offset(60f, -55f),
+                    Offset(65f, 20f),   Offset(-60f, 25f)
+                ).forEachIndexed { idx, off ->
+                    Box(
+                        Modifier
+                            .offset(off.x.dp, off.y.dp)
+                            .size(6.dp)
+                            .alpha(if (idx % 2 == 0) sparkleAlpha * 0.8f else (1f - sparkleAlpha) * 0.8f)
+                            .drawBehind {
+                                // Diamond sparkle
+                                val cx = size.width / 2f; val cy = size.height / 2f
+                                val r  = size.minDimension / 2f
+                                val path = Path().apply {
+                                    moveTo(cx, cy - r)
+                                    lineTo(cx + r * 0.4f, cy)
+                                    lineTo(cx, cy + r)
+                                    lineTo(cx - r * 0.4f, cy)
+                                    close()
+                                }
+                                drawPath(path, NeonWhite)
+                            }
+                    )
+                }
             }
 
             Spacer(Modifier.height(16.dp))
 
-            // App name with neon glow text effect
+            // App name
             Text(
                 "AzlukPatcher",
                 color         = NeonWhite,
                 fontSize      = 32.sp,
                 fontWeight    = FontWeight.Black,
-                letterSpacing = (-1).sp,
-                modifier      = Modifier.drawBehind {
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            listOf(Color.Transparent, NeonBlueMid.copy(0.1f), Color.Transparent)
-                        )
-                    )
-                }
+                letterSpacing = (-1).sp
             )
+
+            Spacer(Modifier.height(6.dp))
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -155,18 +204,18 @@ fun SplashScreen(profile: SystemProfile, onComplete: () -> Unit) {
 
             Spacer(Modifier.height(44.dp))
 
-            // ── System check card — neon styled ──────────────────────────────
+            // ── System check card ─────────────────────────────────────────────
             Box(
                 Modifier
                     .width(310.dp)
                     .drawBehind {
                         drawRoundRect(DeepNavy, cornerRadius = androidx.compose.ui.geometry.CornerRadius(20.dp.toPx()))
                         drawRoundRect(
-                            brush        = Brush.horizontalGradient(
+                            Brush.horizontalGradient(
                                 listOf(NeonBlue.copy(0.3f), NeonBlueBright.copy(pulse * 0.6f), NeonBlue.copy(0.3f))
                             ),
                             cornerRadius = androidx.compose.ui.geometry.CornerRadius(20.dp.toPx()),
-                            style        = Stroke(1.dp.toPx())
+                            style = Stroke(1.dp.toPx())
                         )
                     }
                     .padding(18.dp)
@@ -183,16 +232,17 @@ fun SplashScreen(profile: SystemProfile, onComplete: () -> Unit) {
                     NeonCheckRow("Root",        profile.isReady,
                         if (!profile.isReady) "…"
                         else if (profile.hasRoot) "✓ ${profile.rootMethod}" else "Not rooted")
-                    NeonCheckRow("Performance", profile.isReady,
+                    NeonCheckRow("Engine",      profile.isReady,
                         if (!profile.isReady) "…"
                         else when (profile.performanceTier) {
-                            PerformanceTier.HIGH   -> "HIGH — parallel"
-                            PerformanceTier.MEDIUM -> "MEDIUM"
+                            PerformanceTier.HIGH   -> "HIGH — 4 parallel workers"
+                            PerformanceTier.MEDIUM -> "MEDIUM — 2 workers"
                             PerformanceTier.LOW    -> "LOW — sequential"
                         })
                 }
             }
 
+            // Warnings
             profile.warnings.forEach { w ->
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -203,28 +253,39 @@ fun SplashScreen(profile: SystemProfile, onComplete: () -> Unit) {
 
             Spacer(Modifier.height(28.dp))
 
+            // Progress / ready
             if (!profile.isReady) {
                 Box(
                     Modifier
-                        .width(200.dp)
+                        .width(220.dp)
                         .height(2.dp)
                         .drawBehind {
                             drawRect(DeepNavy2)
+                            // Animated fill
                             drawRect(
                                 brush = Brush.horizontalGradient(
-                                    listOf(Color.Transparent, NeonBlueBright, Color.Transparent)
-                                ),
-                                topLeft = Offset((1f - pulse) * size.width * 0.5f, 0f),
-                                size    = Size(size.width * pulse, size.height)
+                                    listOf(Color.Transparent, NeonBlueBright, NeonCyan, Color.Transparent),
+                                    startX = size.width * (pulse - 0.3f).coerceAtLeast(0f),
+                                    endX   = size.width * (pulse + 0.1f).coerceAtMost(1f)
+                                )
                             )
                         }
                 )
                 Spacer(Modifier.height(10.dp))
-                Text("Initializing engine…", color = TextDim, fontSize = 11.sp)
+                Text("Initializing…", color = TextDim, fontSize = 11.sp)
             } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment     = Alignment.CenterVertically
+                ) {
                     Icon(Icons.Default.CheckCircle, null, tint = NeonGreen, modifier = Modifier.size(16.dp))
-                    Text("READY", color = NeonGreen, fontSize = 13.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp)
+                    Text(
+                        "READY",
+                        color         = NeonGreen,
+                        fontSize      = 13.sp,
+                        fontWeight    = FontWeight.Black,
+                        letterSpacing = 2.sp
+                    )
                 }
             }
         }
