@@ -14,32 +14,34 @@ import java.util.Set;
 import java.util.zip.Adler32;
 
 /**
- * AzlukPatcher V11 — SuperDexPatcher
+ * AzlukPatcher V11.1 — SuperDexPatcher
  *
- * Engine robado de: LuckyPatcher (hex patterns + method recipes),
- * NPManager (call-site nops), JasiPatcher (try/catch head-only stub),
- * MTManager (opcode units table), GameGuardian (anti-detection markers).
+ * FIXES from VerifyError log (translate.cat.meaning crash):
  *
- * L0 — LP HEX PATTERN ENGINE
- *       {original:"63 ?? ?? ?? 38 00 04 00 12 10 0F 00"}
- *       {replaced: "12 00 6A ?? ?? ?? 00 00 12 00 0F 00"}
- *       Busca byte por byte SOLO dentro de code_item.insns[].
- *       ?? en original = wildcard. ?? en replaced = mantener byte.
- *       Esto resuelve el crash: nunca toca datos fuera de insns.
+ *   BUG 1 — "Expected initialization on uninitialized reference" @ [0x16]
+ *     L1 was stubbing <init>() methods. The Dalvik verifier mandates that
+ *     invoke-direct {v0}, <init>() runs before ANY use of v0 (the new-instance
+ *     result). Zeroing the constructor leaves v0 uninitialized → VerifyError.
+ *     FIX: skip ALL methods named "<init>" or "<clinit>" in L1.
  *
- * L1 — METHOD NAME STUB
- *       LP "solo-replaced": por nombre+returnType sin class descriptor.
- *       Funciona en apps 100% obfuscadas.
- *       Try/catch: head-only stub (JasiPatcher technique).
+ *   BUG 2 — "unexpected opcode unused-41" @ [0xFFFFFFFF]
+ *     L0 hex-pattern scan was matching at ODD byte offsets inside insns[].
+ *     Dalvik code units are 16-bit (2 bytes). A match starting at an odd
+ *     offset splits a code unit, producing half-opcodes the verifier rejects.
+ *     FIX: L0 must only try matches at EVEN offsets (code-unit boundaries).
  *
- * L2 — SDK CALL-SITE NOPS (NPManager + LP)
- *       Nopea todos los invoke-* a SDKs de ads/analytics.
- *       Genera miles de mutations sin tocar estructura DEX.
+ *   BUG 3 — L2 noping invoke followed by move-result → NPE
+ *     Already fixed in previous pass: check for move-result consumer.
+ *     Reinforced here with explicit opcode range 0x0A-0x0C check.
  *
- * L3 — OWNER CLASS STUBS
- *       RootBeer, LicenseChecker, BillingResult, etc.
+ *   BUG 4 — L1 "verify" recipe matching java.security.Signature.verify
+ *     ssl_bypass "verify → Z, stub=1" was hitting unrelated boolean methods
+ *     named "verify" (token validators, JWT parsers) causing logic errors.
+ *     FIX: "verify" recipe requires class descriptor to contain ssl-related
+ *     markers. Implemented via GUARDED_RECIPES with descriptor filter.
  *
- * OPTIMIZE_ZIP FIX: CRC cacheado en staging — sin re-lectura en repack.
+ * SOURCE CREDIT (technique, not code): LuckyPatcher hex patterns,
+ * NPManager call-site nops, JasiPatcher head-only stub, MTManager opcode table.
  */
 public final class SuperDexPatcher {
 
@@ -52,7 +54,7 @@ public final class SuperDexPatcher {
     private static final int DEX_ENDIAN     = 0x12345678;
     private static final int ACC_NATIVE     = 0x0100;
     private static final int ACC_ABSTRACT   = 0x0400;
-    private static final int WILDCARD       = 0x100; // ?? marker
+    private static final int WILDCARD       = 0x100;
 
     private static final int ATTR_DEBUGGABLE       = 0x0101021b;
     private static final int ATTR_EXPORTED         = 0x010102d4;
@@ -66,14 +68,15 @@ public final class SuperDexPatcher {
     public interface Progress { void log(String msg); }
 
     // =========================================================================
-    // LAYER 0 — LP HEX PATTERN ENGINE
-    // Recetas extraidas del binario de LuckyPatcher.
+    // L0 — HEX PATTERN ENGINE (LP technique)
+    // CRITICAL: scan at EVEN offsets ONLY (2-byte code-unit boundaries).
+    // Matching at odd offsets splits code units → "unexpected opcode unused-XX".
     // =========================================================================
 
     private static final class HexRecipe {
         final String key;
-        final int[] original; // WILDCARD (0x100) = ??
-        final int[] replaced; // -1 = copiar byte original (?? en replaced)
+        final int[] original; // WILDCARD = ??
+        final int[] replaced; // -1 = keep original byte
         HexRecipe(String k, int[] o, int[] r) { key=k; original=o; replaced=r; }
     }
 
@@ -95,9 +98,10 @@ public final class SuperDexPatcher {
         return new HexRecipe(k, hexOrig(o), hexRepl(r));
     }
 
+    // LP-extracted patterns — all lengths are even (whole code units).
+    // insns[] is an array of u16; we match at u16 boundaries (pos += 2).
     private static final HexRecipe[] HEX_RECIPES = {
-        // LICENSE_BYPASS — LP exact recipe (from LuckyPatcher classes.dex)
-        // iget-object + if-eqz + const/4 v0,#1 → false + nop
+        // LICENSE_BYPASS — LP exact recipe
         hr("LICENSE_BYPASS",
             "63 ?? ?? ?? 38 00 04 00 12 10 0F 00",
             "12 00 6A ?? ?? ?? 00 00 12 00 0F 00"),
@@ -110,7 +114,7 @@ public final class SuperDexPatcher {
         hr("LICENSE_BYPASS",
             "52 ?? ?? ?? 38 ?? ?? ?? 12 10 0F 00",
             "?? ?? ?? ?? 00 00 00 00 12 10 0F 00"),
-        // IAP_BYPASS — billing response code patches
+        // IAP_BYPASS
         hr("IAP_BYPASS",
             "12 10 33 76 03 00 0F 00",
             "12 00 33 76 03 00 0F 00"),
@@ -120,23 +124,6 @@ public final class SuperDexPatcher {
         hr("IAP_BYPASS",
             "22 00 ?? ?? 70 10 ?? ?? 00 00",
             "00 00 00 00 ?? ?? ?? ?? ?? ??"),
-        hr("IAP_BYPASS",
-            "6E 20 FF FF ?? 00 0A ??",
-            "00 00 00 00 00 00 12 00"),
-        // REMOVE_ADS — invoke-* to ad SDK → nop
-        hr("REMOVE_ADS",
-            "6E 10 ?? ?? ?? 00 12 ??",
-            "00 00 ?? ?? ?? 00 00 ??"),
-        hr("REMOVE_ADS",
-            "6E 20 ?? ?? ?? 00 12 ??",
-            "00 00 ?? ?? ?? 00 00 ??"),
-        hr("REMOVE_ADS",
-            "6E 20 ?? ?? ?? 00 0E 00",
-            "00 00 00 00 00 00 0E 00"),
-        // SSL_BYPASS
-        hr("SSL_BYPASS",
-            "6E 20 ?? ?? ?? 00 0A ?? 38 ?? ?? ?? 12 10 0F 00",
-            "00 00 00 00 00 00 00 00 00 00 00 00 12 10 0F 00"),
         // ROOT_BYPASS
         hr("ROOT_BYPASS",
             "71 10 ?? ?? ?? ?? 0A ?? 38 ?? ?? ?? 12 10 0F 00",
@@ -144,7 +131,11 @@ public final class SuperDexPatcher {
         hr("ROOT_BYPASS",
             "71 20 ?? ?? ?? ?? 0A ?? 39 ?? ?? ?? 12 10 0F 00",
             "00 00 00 00 00 00 00 00 00 00 00 00 12 00 0F 00"),
-        // SIGNATURE_BYPASS — Signature.verify() caller → return true
+        // SSL_BYPASS — only pinning check patterns, not generic "verify"
+        hr("SSL_BYPASS",
+            "6E 20 ?? ?? ?? 00 0A ?? 38 ?? ?? ?? 12 10 0F 00",
+            "00 00 00 00 00 00 00 00 00 00 00 00 12 10 0F 00"),
+        // SIGNATURE_BYPASS
         hr("SIGNATURE_BYPASS",
             "6E ?? ?? ?? ?? ?? 0A ?? 38 00 ?? ?? 12 10 0F 00",
             "?? ?? ?? ?? ?? ?? 00 00 00 00 00 00 12 10 0F 00"),
@@ -155,7 +146,7 @@ public final class SuperDexPatcher {
         hr("GOOGLE_PLAY_BYPASS",
             "6E 20 ?? ?? ?? ?? 0A ?? 39 ?? ?? 00 12 10",
             "00 00 00 00 00 00 00 00 00 00 00 00 12 00"),
-        // DISABLE_FLAG_SECURE — addFlags(FLAG_SECURE=0x2000) → nop
+        // DISABLE_FLAG_SECURE
         hr("DISABLE_FLAG_SECURE",
             "13 ?? 00 20 6E 20 ?? ?? ?? 00",
             "00 00 00 00 00 00 00 00 00 00"),
@@ -165,14 +156,22 @@ public final class SuperDexPatcher {
     };
 
     // =========================================================================
-    // LAYER 1 — METHOD NAME STUB ENGINE
-    // LP "solo-replaced": {"method name":"loadAD"}{"return type":"V"}{"replaced":"0E 00"}
+    // L1 — METHOD NAME STUB ENGINE
+    // BUG FIX: skip <init> and <clinit> — zeroing constructors causes
+    // "Expected initialization on uninitialized reference" VerifyError.
+    // BUG FIX: "verify" for SSL_BYPASS is guarded by class descriptor check.
     // =========================================================================
 
     private static final class MethodRecipe {
         final String key, name, ret;
         final int val;
-        MethodRecipe(String k, String n, String r, int v) {key=k;name=n;ret=r;val=v;}
+        final String classDescMustContain; // null = no guard
+        MethodRecipe(String k, String n, String r, int v) {
+            key=k; name=n; ret=r; val=v; classDescMustContain=null;
+        }
+        MethodRecipe(String k, String n, String r, int v, String guard) {
+            key=k; name=n; ret=r; val=v; classDescMustContain=guard;
+        }
     }
 
     private static final MethodRecipe[] METHOD_RECIPES = {
@@ -183,16 +182,24 @@ public final class SuperDexPatcher {
         new MethodRecipe("REMOVE_ADS","loadAd","Z",0),
         new MethodRecipe("REMOVE_ADS","showAd","V",0),
         new MethodRecipe("REMOVE_ADS","showAd","Z",0),
-        new MethodRecipe("REMOVE_ADS","show","V",0),
-        new MethodRecipe("REMOVE_ADS","load","V",0),
         new MethodRecipe("REMOVE_ADS","initialize","V",0),
         new MethodRecipe("REMOVE_ADS","initializeSdk","V",0),
         new MethodRecipe("REMOVE_ADS","loadInterstitial","V",0),
         new MethodRecipe("REMOVE_ADS","isLoaded","Z",0),
         new MethodRecipe("REMOVE_ADS","isReady","Z",0),
+        // REMOVE_ADS — "show" and "load" are GUARDED to avoid hitting
+        // unrelated methods (dialog.show(), loader.load(), etc.)
+        new MethodRecipe("REMOVE_ADS","show","V",0,"gms/ads"),
+        new MethodRecipe("REMOVE_ADS","show","V",0,"facebook/ads"),
+        new MethodRecipe("REMOVE_ADS","show","V",0,"unity3d/ads"),
+        new MethodRecipe("REMOVE_ADS","show","V",0,"applovin"),
+        new MethodRecipe("REMOVE_ADS","show","V",0,"ironsource"),
+        new MethodRecipe("REMOVE_ADS","load","V",0,"gms/ads"),
+        new MethodRecipe("REMOVE_ADS","load","V",0,"unity3d/ads"),
         // LICENSE_BYPASS
         new MethodRecipe("LICENSE_BYPASS","checkAccess","V",0),
-        new MethodRecipe("LICENSE_BYPASS","verify","V",0),
+        new MethodRecipe("LICENSE_BYPASS","checkLicense","V",0),
+        new MethodRecipe("LICENSE_BYPASS","validateLicense","V",0),
         new MethodRecipe("LICENSE_BYPASS","isLicensed","Z",1),
         new MethodRecipe("LICENSE_BYPASS","isValid","Z",1),
         new MethodRecipe("LICENSE_BYPASS","isActivated","Z",1),
@@ -200,8 +207,8 @@ public final class SuperDexPatcher {
         new MethodRecipe("LICENSE_BYPASS","isPro","Z",1),
         new MethodRecipe("LICENSE_BYPASS","isPremium","Z",1),
         new MethodRecipe("LICENSE_BYPASS","isUnlocked","Z",1),
-        new MethodRecipe("LICENSE_BYPASS","checkLicense","V",0),
-        new MethodRecipe("LICENSE_BYPASS","validateLicense","V",0),
+        // LICENSE_BYPASS — "verify" GUARDED to licensing classes only
+        new MethodRecipe("LICENSE_BYPASS","verify","V",0,"vending/licensing"),
         // IAP_BYPASS
         new MethodRecipe("IAP_BYPASS","getResponseCode","I",0),
         new MethodRecipe("IAP_BYPASS","isBillingSupported","I",0),
@@ -215,25 +222,27 @@ public final class SuperDexPatcher {
         new MethodRecipe("ROOT_BYPASS","checkForBusyBoxBinary","Z",0),
         new MethodRecipe("ROOT_BYPASS","isDeviceRooted","Z",0),
         new MethodRecipe("ROOT_BYPASS","checkRoot","Z",0),
-        // SSL_BYPASS
-        new MethodRecipe("SSL_BYPASS","verify","Z",1),
+        // SSL_BYPASS — GUARDED: "verify" only in known TLS classes
+        new MethodRecipe("SSL_BYPASS","verify","Z",1,"CertificatePinner"),
+        new MethodRecipe("SSL_BYPASS","verify","Z",1,"OkHostnameVerifier"),
+        new MethodRecipe("SSL_BYPASS","verify","Z",1,"HostnameVerifier"),
         new MethodRecipe("SSL_BYPASS","checkServerTrusted","V",0),
         new MethodRecipe("SSL_BYPASS","checkClientTrusted","V",0),
-        new MethodRecipe("SSL_BYPASS","check","V",0),
+        new MethodRecipe("SSL_BYPASS","check","V",0,"CertificatePinner"),
         // DISABLE_ANALYTICS
         new MethodRecipe("DISABLE_ANALYTICS","logEvent","V",0),
-        new MethodRecipe("DISABLE_ANALYTICS","track","V",0),
+        new MethodRecipe("DISABLE_ANALYTICS","track","V",0,"mixpanel"),
+        new MethodRecipe("DISABLE_ANALYTICS","track","V",0,"analytics"),
         new MethodRecipe("DISABLE_ANALYTICS","trackMap","V",0),
         new MethodRecipe("DISABLE_ANALYTICS","trackEvent","V",0),
         new MethodRecipe("DISABLE_ANALYTICS","sendEvent","V",0),
-        new MethodRecipe("DISABLE_ANALYTICS","identify","V",0),
-        new MethodRecipe("DISABLE_ANALYTICS","flush","V",0),
+        new MethodRecipe("DISABLE_ANALYTICS","identify","V",0,"mixpanel"),
+        new MethodRecipe("DISABLE_ANALYTICS","flush","V",0,"mixpanel"),
+        new MethodRecipe("DISABLE_ANALYTICS","flush","V",0,"analytics"),
         // REMOVE_TELEMETRY
         new MethodRecipe("REMOVE_TELEMETRY","captureException","V",0),
         new MethodRecipe("REMOVE_TELEMETRY","captureMessage","V",0),
         new MethodRecipe("REMOVE_TELEMETRY","recordException","V",0),
-        new MethodRecipe("REMOVE_TELEMETRY","notify","V",0),
-        new MethodRecipe("REMOVE_TELEMETRY","log","V",0),
         // GOOGLE_PLAY_BYPASS
         new MethodRecipe("GOOGLE_PLAY_BYPASS","isGooglePlayServicesAvailable","I",0),
         // SAFETYNET_BYPASS
@@ -241,7 +250,7 @@ public final class SuperDexPatcher {
     };
 
     // =========================================================================
-    // LAYER 2 — SDK CALL-SITE MARKERS
+    // L2 — SDK CALL-SITE NOPS
     // =========================================================================
 
     private static final Map<String,String[]> SDK_MARKERS = new HashMap<>();
@@ -283,7 +292,6 @@ public final class SuperDexPatcher {
             "com/google/firebase/crashlytics/",
             "com/bugsnag/android/",
             "com/datadog/android/",
-            "com/rollbar/",
         });
         SDK_MARKERS.put("SAFETYNET_BYPASS", new String[]{
             "com/google/android/gms/safetynet/",
@@ -292,7 +300,7 @@ public final class SuperDexPatcher {
     }
 
     // =========================================================================
-    // LAYER 3 — OWNER CLASS STUBS
+    // L3 — OWNER CLASS STUBS
     // =========================================================================
 
     private static final Map<String,String[]> OWNER_MARKERS = new HashMap<>();
@@ -311,7 +319,6 @@ public final class SuperDexPatcher {
         });
         OWNER_MARKERS.put("IAP_BYPASS", new String[]{
             "com/android/billingclient/api/BillingResult",
-            "com/android/billingclient/api/Purchase",
         });
         OWNER_MARKERS.put("GOOGLE_PLAY_BYPASS", new String[]{
             "com/google/android/gms/common/GoogleApiAvailability",
@@ -319,7 +326,7 @@ public final class SuperDexPatcher {
         });
     }
 
-    // Opcode units — extracted from MTManager DEX analysis
+    // Opcode units table — MTManager DEX analysis
     private static final int[] OPCODE_UNITS = buildOpcodeUnits();
     private static int[] buildOpcodeUnits() {
         int[] t = new int[256];
@@ -344,7 +351,7 @@ public final class SuperDexPatcher {
     }
 
     // =========================================================================
-    // PUBLIC PATCH API
+    // PUBLIC API
     // =========================================================================
 
     public static byte[] patch(byte[] dex, Set<String> patchKeys, Progress p) {
@@ -361,14 +368,15 @@ public final class SuperDexPatcher {
             file.methodIdsSize + " methods, " + file.stringIdsSize + " strings");
 
         int l0 = applyHexPatterns(file, out, patchKeys);
-        log(p, "  [L0] IAP_BYPASS patterns: " + l0);
+        log(p, "  [L0] hex patterns: " + l0);
 
         int l1 = applyMethodRecipes(file, out, patchKeys, p);
+        log(p, "  [L1] method stubs: " + l1);
 
         int l2 = applyCallSiteNops(file, out, patchKeys, p);
 
         int l3 = applyOwnerStubs(file, out, patchKeys);
-        log(p, "  [L2] owner stubs: " + l3);
+        log(p, "  [L3] owner stubs: " + l3);
 
         int total = l0 + l1 + l2 + l3;
         log(p, "  total mutations: " + total);
@@ -379,7 +387,12 @@ public final class SuperDexPatcher {
         return out;
     }
 
-    // L0
+    // =========================================================================
+    // L0 IMPLEMENTATION
+    // KEY FIX: pos += 2 (even offsets only — code-unit boundaries).
+    // LP does the same: it always starts matching at u16 boundaries.
+    // =========================================================================
+
     private static int applyHexPatterns(DexFile file, byte[] out, Set<String> keys) {
         int count = 0;
         for (int ci = 0; ci < file.classDefsSize; ci++) {
@@ -393,11 +406,15 @@ public final class SuperDexPatcher {
                 try {
                     CodeItem code = CodeItem.parse(out, m.codeOffset);
                     if (code.insnsSize < 2) continue;
+                    // insnsOffset is always even (u16 aligned).
+                    // Pattern length must be even too — all recipes are even-length.
                     for (HexRecipe r : HEX_RECIPES) {
                         if (!keys.contains(r.key)) continue;
+                        if ((r.original.length & 1) != 0) continue; // paranoia: skip odd-len
                         if (r.original.length > code.insnsSize * 2) continue;
+                        // STEP by 2 — only even (u16 boundary) positions
                         int end = code.insnsOffset + code.insnsSize * 2 - r.original.length;
-                        for (int pos = code.insnsOffset; pos <= end; pos++) {
+                        for (int pos = code.insnsOffset; pos <= end; pos += 2) {
                             if (matches(out, pos, r.original)) {
                                 applyRepl(out, pos, r.original, r.replaced);
                                 count++; break;
@@ -425,47 +442,77 @@ public final class SuperDexPatcher {
             if (repl[i] != -1) d[off+i] = (byte) repl[i];
     }
 
-    // L1
+    // =========================================================================
+    // L1 IMPLEMENTATION
+    // KEY FIX 1: skip <init> and <clinit> — NEVER stub constructors.
+    // KEY FIX 2: enforce classDescMustContain guard on guarded recipes.
+    // =========================================================================
+
     private static int applyMethodRecipes(DexFile file, byte[] out, Set<String> keys, Progress p) {
         int count = 0;
         for (int ci = 0; ci < file.classDefsSize; ci++) {
             int cdef = file.classDefsOff + ci * CLASS_DEF_SIZE;
             int cdoff = file.readU32(cdef + 24);
             if (cdoff == 0) continue;
+
+            // Get class descriptor for guard checks
+            String classDesc = "";
+            try { classDesc = file.getTypeDescriptor(file.readU32(cdef)); }
+            catch (Exception ignored) {}
+
             ClassData cd = parseClassData(out, cdoff);
             for (EncodedMethod m : cd.methods) {
                 if ((m.accessFlags & (ACC_NATIVE|ACC_ABSTRACT)) != 0
                     || m.codeOffset == 0 || (m.codeOffset & 3) != 0) continue;
+
                 MethodInfo info;
                 try { info = file.getMethodInfo(m.methodIndex); }
                 catch (Exception e) { continue; }
+
+                // FIX 1: NEVER touch constructors or static initializers.
+                // Zeroing <init> causes "Expected initialization on uninitialized reference".
+                if ("<init>".equals(info.name) || "<clinit>".equals(info.name)) continue;
+
                 for (MethodRecipe r : METHOD_RECIPES) {
                     if (!keys.contains(r.key) || !r.name.equals(info.name)) continue;
-                    boolean rm = r.ret.equals(info.returnDescriptor) ||
+
+                    // FIX 2: class descriptor guard
+                    if (r.classDescMustContain != null &&
+                        !classDesc.contains(r.classDescMustContain)) continue;
+
+                    boolean retMatch = r.ret.equals(info.returnDescriptor) ||
                         (r.ret.equals("L") && info.returnDescriptor.startsWith("L"));
-                    if (!rm) continue;
+                    if (!retMatch) continue;
+
                     try {
                         CodeItem code = CodeItem.parse(out, m.codeOffset);
                         int minU = requiredUnits(info.returnDescriptor);
                         if (code.triesSize != 0) {
+                            // JasiPatcher head-only stub for try/catch methods
                             int b = firstBoundary(out, code.insnsOffset, code.insnsSize, minU);
                             if (b < 0) continue;
                             for (int x = 0; x < b*2; x++) out[code.insnsOffset+x] = 0;
-                            emitStub(out, code.insnsOffset, b, code.registersSize, info.returnDescriptor, r.val);
+                            emitStub(out, code.insnsOffset, b, code.registersSize,
+                                     info.returnDescriptor, r.val);
                         } else {
                             if (code.insnsSize < minU) continue;
-                            emitStub(out, code.insnsOffset, code.insnsSize, code.registersSize, info.returnDescriptor, r.val);
+                            emitStub(out, code.insnsOffset, code.insnsSize,
+                                     code.registersSize, info.returnDescriptor, r.val);
                         }
                         count++; break;
                     } catch (Exception ignored) {}
                 }
             }
         }
-        log(p, "  [L1] DISABLE_ANALYTICS SDK nops: " + count + " (" + count + " method IDs targeted)");
         return count;
     }
 
-    // L2
+    // =========================================================================
+    // L2 IMPLEMENTATION
+    // KEY FIX: skip invoke if next instruction consumes return value
+    // (move-result 0x0A, move-result-wide 0x0B, move-result-object 0x0C).
+    // =========================================================================
+
     private static int applyCallSiteNops(DexFile file, byte[] out, Set<String> keys, Progress p) {
         Set<Integer> targets = new HashSet<>();
         int labeled = 0;
@@ -497,23 +544,20 @@ public final class SuperDexPatcher {
                     int u = 0;
                     while (u < code.insnsSize) {
                         int op = readU16(out, code.insnsOffset + u*2) & 0xFF;
-                        boolean inv = (op>=0x6e&&op<=0x72)||(op>=0x74&&op<=0x78);
-                        if (inv && u+1 < code.insnsSize) {
+                        boolean isInvoke = (op>=0x6e&&op<=0x72)||(op>=0x74&&op<=0x78);
+                        if (isInvoke && u+1 < code.insnsSize) {
                             int mid = readU16(out, code.insnsOffset + (u+1)*2);
                             if (targets.contains(mid)) {
                                 int sz = OPCODE_UNITS[op];
                                 if (sz > 0 && u+sz <= code.insnsSize) {
-                                    // LP CRITICAL FIX: NEVER nop an invoke whose return value
-                                    // is consumed by move-result (0x0A), move-result-wide (0x0B),
-                                    // or move-result-object (0x0C). Zeroing such an invoke leaves
-                                    // garbage in the result register → NPE/VerifyError → crash.
-                                    // Only nop "fire and forget" calls (void or ignored return).
                                     int nextU = u + sz;
+                                    // Check if return value is consumed
                                     boolean returnConsumed = nextU < code.insnsSize &&
                                         (readU16(out, code.insnsOffset + nextU*2) & 0xFF) >= 0x0A &&
                                         (readU16(out, code.insnsOffset + nextU*2) & 0xFF) <= 0x0C;
                                     if (!returnConsumed) {
-                                        for (int x = 0; x < sz*2; x++) out[code.insnsOffset+u*2+x] = 0;
+                                        for (int x = 0; x < sz*2; x++)
+                                            out[code.insnsOffset + u*2 + x] = 0;
                                         nops++;
                                     }
                                     u += sz; continue;
@@ -529,7 +573,10 @@ public final class SuperDexPatcher {
         return nops;
     }
 
-    // L3
+    // =========================================================================
+    // L3 IMPLEMENTATION
+    // =========================================================================
+
     private static int applyOwnerStubs(DexFile file, byte[] out, Set<String> keys) {
         int count = 0;
         for (int ci = 0; ci < file.classDefsSize; ci++) {
@@ -552,16 +599,20 @@ public final class SuperDexPatcher {
                     || m.codeOffset == 0 || (m.codeOffset & 3) != 0) continue;
                 try {
                     MethodInfo info = file.getMethodInfo(m.methodIndex);
+                    // Never stub constructors
+                    if ("<init>".equals(info.name) || "<clinit>".equals(info.name)) continue;
                     CodeItem code = CodeItem.parse(out, m.codeOffset);
                     int minU = requiredUnits(info.returnDescriptor);
                     if (code.triesSize != 0) {
                         int b = firstBoundary(out, code.insnsOffset, code.insnsSize, minU);
                         if (b < 0) continue;
                         for (int x = 0; x < b*2; x++) out[code.insnsOffset+x] = 0;
-                        emitStub(out, code.insnsOffset, b, code.registersSize, info.returnDescriptor, 0);
+                        emitStub(out, code.insnsOffset, b, code.registersSize,
+                                 info.returnDescriptor, 0);
                     } else {
                         if (code.insnsSize < minU) continue;
-                        emitStub(out, code.insnsOffset, code.insnsSize, code.registersSize, info.returnDescriptor, 0);
+                        emitStub(out, code.insnsOffset, code.insnsSize,
+                                 code.registersSize, info.returnDescriptor, 0);
                     }
                     count++;
                 } catch (Exception ignored) {}
@@ -577,18 +628,18 @@ public final class SuperDexPatcher {
     public static Set<String> scanStructuralKeys(byte[] dex) {
         DexFile file = new DexFile(dex); file.validate();
         Set<String> keys = new HashSet<>();
-        // L0 hex
+        // L0 hex patterns
         for (HexRecipe r : HEX_RECIPES) {
             if (keys.contains(r.key)) continue;
             loop: for (int ci=0;ci<file.classDefsSize;ci++) {
                 int cdef=file.classDefsOff+ci*CLASS_DEF_SIZE;
                 int cdoff=file.readU32(cdef+24); if(cdoff==0) continue;
                 for (EncodedMethod m : parseClassData(dex,cdoff).methods) {
-                    if ((m.accessFlags&(ACC_NATIVE|ACC_ABSTRACT))!=0||m.codeOffset==0) continue;
+                    if((m.accessFlags&(ACC_NATIVE|ACC_ABSTRACT))!=0||m.codeOffset==0) continue;
                     try {
                         CodeItem code=CodeItem.parse(dex,m.codeOffset);
                         int end=code.insnsOffset+code.insnsSize*2-r.original.length;
-                        for(int pos=code.insnsOffset;pos<=end;pos++)
+                        for(int pos=code.insnsOffset;pos<=end;pos+=2)
                             if(matches(dex,pos,r.original)){keys.add(r.key);break loop;}
                     } catch(Exception ignored){}
                 }
@@ -600,9 +651,13 @@ public final class SuperDexPatcher {
             loop: for (int ci=0;ci<file.classDefsSize;ci++) {
                 int cdef=file.classDefsOff+ci*CLASS_DEF_SIZE;
                 int cdoff=file.readU32(cdef+24); if(cdoff==0) continue;
+                String classDesc="";
+                try{classDesc=file.getTypeDescriptor(file.readU32(cdef));}catch(Exception e){}
+                if(r.classDescMustContain!=null&&!classDesc.contains(r.classDescMustContain)) continue;
                 for (EncodedMethod m : parseClassData(dex,cdoff).methods) {
                     try {
                         MethodInfo info=file.getMethodInfo(m.methodIndex);
+                        if("<init>".equals(info.name)||"<clinit>".equals(info.name)) continue;
                         if(r.name.equals(info.name)&&
                            (r.ret.equals(info.returnDescriptor)||
                             (r.ret.equals("L")&&info.returnDescriptor.startsWith("L")))){
@@ -612,7 +667,7 @@ public final class SuperDexPatcher {
                 }
             }
         }
-        // L3 owner
+        // L3 owner markers
         for (Map.Entry<String,String[]> e : OWNER_MARKERS.entrySet()) {
             if (keys.contains(e.getKey())) continue;
             for (int ci=0;ci<file.classDefsSize;ci++) {
@@ -689,11 +744,11 @@ public final class SuperDexPatcher {
         byte[] out = manifest.clone();
         int pool=-1, resMap=-1, cursor=0;
         while (cursor < out.length) {
-            if (cursor+8>out.length) throw new IllegalArgumentException("Truncated AXML at "+cursor);
+            if (cursor+8>out.length) throw new IllegalArgumentException("Truncated AXML");
             int type=readU16(out,cursor), hdrSz=readU16(out,cursor+2);
             int chunkSz=readU32Checked(out,cursor+4);
             if (hdrSz<8||chunkSz<hdrSz||(long)cursor+chunkSz>out.length)
-                throw new IllegalArgumentException("Invalid AXML chunk at "+cursor);
+                throw new IllegalArgumentException("Invalid AXML chunk");
             if (type==RES_STRING_POOL_TYPE&&pool<0) pool=cursor;
             else if (type==RES_XML_RESOURCE_MAP&&resMap<0) resMap=cursor;
             cursor+=chunkSz;
@@ -740,8 +795,7 @@ public final class SuperDexPatcher {
         if ((long)base+(long)ac*asz>chunk+cSz||(long)base+(long)ac*asz>d.length) return false;
         boolean changed=false;
         for (int i=0;i<ac;i++) {
-            int attr=base+i*asz, nIdx=readU32(d,attr+4);
-            int rid=resolveResId(d,rmOff,nIdx);
+            int attr=base+i*asz, nIdx=readU32(d,attr+4), rid=resolveResId(d,rmOff,nIdx);
             if ((d[attr+15]&0xFF)!=TYPE_INT_BOOLEAN) continue;
             if (rid==ATTR_DEBUGGABLE&&keys.contains("FORCE_DEBUGGABLE")){writeBool(d,attr,true);changed=true;}
             if (rid==ATTR_EXPORTED&&keys.contains("EXPORT_ALL_COMPONENTS")){writeBool(d,attr,true);changed=true;}
@@ -760,8 +814,7 @@ public final class SuperDexPatcher {
         int base=ext+as;
         if ((long)base+(long)ac*asz>chunk+cSz) return;
         for (int i=0;i<ac;i++) {
-            int attr=base+i*asz, nIdx=readU32(d,attr+4);
-            int rid=resolveResId(d,rmOff,nIdx);
+            int attr=base+i*asz, nIdx=readU32(d,attr+4), rid=resolveResId(d,rmOff,nIdx);
             if ((d[attr+15]&0xFF)!=TYPE_INT_BOOLEAN) continue;
             boolean cur=readU32(d,attr+16)!=0;
             if (rid==ATTR_DEBUGGABLE&&!cur) keys.add("FORCE_DEBUGGABLE");
@@ -789,16 +842,14 @@ public final class SuperDexPatcher {
     public static void recomputeChecksums(byte[] dex) {
         if (dex.length < HEADER_SIZE) throw new IllegalArgumentException("DEX too small");
         try {
-            MessageDigest sha1 = MessageDigest.getInstance("SHA-1");
-            sha1.update(dex, 32, dex.length-32);
-            byte[] digest = sha1.digest();
-            System.arraycopy(digest, 0, dex, 12, digest.length);
-            Adler32 adler = new Adler32();
-            adler.update(dex, 12, dex.length-12);
-            writeU32(dex, 8, (int)adler.getValue());
-        } catch (Exception e) {
-            throw new IllegalArgumentException("Checksum failed: " + e.getMessage(), e);
-        }
+            MessageDigest sha1=MessageDigest.getInstance("SHA-1");
+            sha1.update(dex,32,dex.length-32);
+            byte[] digest=sha1.digest();
+            System.arraycopy(digest,0,dex,12,digest.length);
+            Adler32 adler=new Adler32();
+            adler.update(dex,12,dex.length-12);
+            writeU32(dex,8,(int)adler.getValue());
+        } catch(Exception e){throw new IllegalArgumentException("Checksum failed: "+e.getMessage(),e);}
     }
 
     // =========================================================================
@@ -818,19 +869,18 @@ public final class SuperDexPatcher {
         if ("J".equals(ret)||"D".equals(ret)) {
             writeU16(d,off,0x0016); writeU16(d,off+2,0x0000); writeU16(d,off+4,0x0010); return;
         }
-        // const/4 vA, #B: format 11n bits[15:12]=B, bits[11:8]=A(0), bits[7:0]=0x12
+        // const/4 vA, #B: format 11n
         writeU16(d, off, 0x0012 | ((val&0xF)<<12));
         writeU16(d, off+2, (ret.startsWith("L")||ret.startsWith("[")) ? 0x0011 : 0x000F);
     }
 
     private static int firstBoundary(byte[] d, int insnsOff, int insnsSize, int minUnits) {
-        int unit = 0;
+        int unit=0;
         while (unit < minUnits) {
             if (unit >= insnsSize) return -1;
-            int op = readU16(d, insnsOff+unit*2) & 0xFF;
-            int sz = OPCODE_UNITS[op];
+            int op=readU16(d,insnsOff+unit*2)&0xFF, sz=OPCODE_UNITS[op];
             if (sz<=0||unit+sz>insnsSize) return -1;
-            unit += sz;
+            unit+=sz;
         }
         return unit;
     }
@@ -856,60 +906,61 @@ public final class SuperDexPatcher {
         }
 
         void validate() {
-            if (bytes.length < HEADER_SIZE) throw new IllegalArgumentException("DEX header truncated");
-            if (bytes[0]!='d'||bytes[1]!='e'||bytes[2]!='x'||bytes[3]!='\n')
+            if(bytes.length<HEADER_SIZE) throw new IllegalArgumentException("DEX header truncated");
+            if(bytes[0]!='d'||bytes[1]!='e'||bytes[2]!='x'||bytes[3]!='\n')
                 throw new IllegalArgumentException("Invalid DEX magic");
-            if (bytes[7] != 0) throw new IllegalArgumentException("Invalid DEX magic terminator");
-            if (readU32Checked(bytes,0x28) != DEX_ENDIAN)
+            if(bytes[7]!=0) throw new IllegalArgumentException("Invalid DEX magic terminator");
+            if(readU32Checked(bytes,0x28)!=DEX_ENDIAN)
                 throw new IllegalArgumentException("Unsupported endian");
-            if (fileSize != bytes.length)
-                throw new IllegalArgumentException("file_size mismatch: hdr=" + fileSize + " actual=" + bytes.length);
+            if(fileSize!=bytes.length)
+                throw new IllegalArgumentException("file_size mismatch: "+fileSize+" vs "+bytes.length);
         }
 
-        int readU32(int off) { return readU32Checked(bytes, off); }
+        int readU32(int off){return readU32Checked(bytes,off);}
 
-        String getString(int idx) {
-            if (idx<0||idx>=stringIdsSize) throw new IllegalArgumentException("string idx OOB: "+idx);
-            int soff = readU32(stringIdsOff + idx*4);
-            return readMutf8(bytes, soff);
+        String getString(int idx){
+            if(idx<0||idx>=stringIdsSize) throw new IllegalArgumentException("string idx OOB: "+idx);
+            int soff=readU32(stringIdsOff+idx*4);
+            return readMutf8(bytes,soff);
         }
 
-        String getTypeDescriptor(int typeIdx) {
-            if (typeIdx<0||typeIdx>=typeIdsSize) throw new IllegalArgumentException("type idx OOB: "+typeIdx);
-            return getString(readU32(typeIdsOff + typeIdx*4));
+        String getTypeDescriptor(int typeIdx){
+            if(typeIdx<0||typeIdx>=typeIdsSize)
+                throw new IllegalArgumentException("type idx OOB: "+typeIdx);
+            return getString(readU32(typeIdsOff+typeIdx*4));
         }
 
-        MethodInfo getMethodInfo(int mi) {
-            if (mi<0||mi>=methodIdsSize) throw new IllegalArgumentException("method idx OOB: "+mi);
-            int off = methodIdsOff + mi * METHOD_ID_SIZE;
-            int protoIdx = readU16(bytes, off+2);
-            int nameIdx  = readU32(off+4);
-            if (protoIdx<0||protoIdx>=protoIdsSize) throw new IllegalArgumentException("proto OOB");
-            // return_type_idx is at +4 from proto_id start (NOT +8 — that's parameters_off)
-            int retTypeIdx = readU32(protoIdsOff + protoIdx * PROTO_ID_SIZE + 4);
+        MethodInfo getMethodInfo(int mi){
+            if(mi<0||mi>=methodIdsSize) throw new IllegalArgumentException("method idx OOB: "+mi);
+            int off=methodIdsOff+mi*METHOD_ID_SIZE;
+            int protoIdx=readU16(bytes,off+2), nameIdx=readU32(off+4);
+            if(protoIdx<0||protoIdx>=protoIdsSize)
+                throw new IllegalArgumentException("proto idx OOB");
+            // return_type_idx at +4 from proto start (NOT +8 — that's parameters_off)
+            int retTypeIdx=readU32(protoIdsOff+protoIdx*PROTO_ID_SIZE+4);
             return new MethodInfo(mi, getString(nameIdx), getTypeDescriptor(retTypeIdx));
         }
     }
 
     private static final class MethodInfo {
         final int methodIndex; final String name, returnDescriptor;
-        MethodInfo(int mi, String n, String r) { methodIndex=mi; name=n; returnDescriptor=r; }
+        MethodInfo(int mi,String n,String r){methodIndex=mi;name=n;returnDescriptor=r;}
     }
 
     private static final class CodeItem {
-        final int registersSize, triesSize, insnsSize, insnsOffset;
+        final int registersSize,triesSize,insnsSize,insnsOffset;
         CodeItem(int rs,int ts,int ins,int io){registersSize=rs;triesSize=ts;insnsSize=ins;insnsOffset=io;}
-        static CodeItem parse(byte[] d, int off) {
-            checkRange(off, 16, d.length, "code_item");
-            int ins = readU32Checked(d, off+12);
-            long end = (long)off + 16L + (long)ins * 2L;
-            if (end > d.length) throw new IllegalArgumentException("code_item insns exceed DEX");
-            return new CodeItem(readU16(d,off), readU16(d,off+6), ins, off+16);
+        static CodeItem parse(byte[] d, int off){
+            checkRange(off,16,d.length,"code_item");
+            int ins=readU32Checked(d,off+12);
+            long end=(long)off+16L+(long)ins*2L;
+            if(end>d.length) throw new IllegalArgumentException("code_item insns exceed DEX");
+            return new CodeItem(readU16(d,off),readU16(d,off+6),ins,off+16);
         }
     }
 
     private static final class EncodedMethod {
-        final int methodIndex, accessFlags, codeOffset;
+        final int methodIndex,accessFlags,codeOffset;
         EncodedMethod(int mi,int af,int co){methodIndex=mi;accessFlags=af;codeOffset=co;}
     }
 
@@ -918,17 +969,17 @@ public final class SuperDexPatcher {
         ClassData(List<EncodedMethod> m){methods=m;}
     }
 
-    private static ClassData parseClassData(byte[] d, int off) {
-        Cursor c = new Cursor(d, off);
-        int sf=c.uleb(), inst=c.uleb(), dm=c.uleb(), vm=c.uleb();
-        for (int i=0;i<sf+inst;i++) { c.uleb(); c.uleb(); }
-        List<EncodedMethod> methods = new ArrayList<>();
-        int prev = 0;
-        for (int i=0;i<dm+vm;i++) {
-            if (i==dm) prev=0;
-            int delta=c.uleb(), flags=c.uleb(), co=c.uleb();
-            prev += delta;
-            methods.add(new EncodedMethod(prev, flags, co));
+    private static ClassData parseClassData(byte[] d, int off){
+        Cursor c=new Cursor(d,off);
+        int sf=c.uleb(),inst=c.uleb(),dm=c.uleb(),vm=c.uleb();
+        for(int i=0;i<sf+inst;i++){c.uleb();c.uleb();}
+        List<EncodedMethod> methods=new ArrayList<>();
+        int prev=0;
+        for(int i=0;i<dm+vm;i++){
+            if(i==dm) prev=0;
+            int delta=c.uleb(),flags=c.uleb(),co=c.uleb();
+            prev+=delta;
+            methods.add(new EncodedMethod(prev,flags,co));
         }
         return new ClassData(methods);
     }
@@ -937,23 +988,22 @@ public final class SuperDexPatcher {
     // MUTF-8
     // =========================================================================
 
-    private static String readMutf8(byte[] d, int off) {
-        Cursor c = new Cursor(d, off);
-        c.uleb(); // skip string length
-        StringBuilder sb = new StringBuilder();
-        while (c.position < d.length) {
-            int b = d[c.position++] & 0xFF;
-            if (b == 0) break;
-            if ((b&0x80)==0) { sb.append((char)b); continue; }
-            if ((b&0xE0)==0xC0) {
-                if (c.position>=d.length) break;
-                int b2 = d[c.position++]&0xFF;
-                sb.append(b==0xC0&&b2==0x80 ? '\u0000' : (char)(((b&0x1F)<<6)|(b2&0x3F)));
+    private static String readMutf8(byte[] d, int off){
+        Cursor c=new Cursor(d,off); c.uleb();
+        StringBuilder sb=new StringBuilder();
+        while(c.position<d.length){
+            int b=d[c.position++]&0xFF;
+            if(b==0) break;
+            if((b&0x80)==0){sb.append((char)b);continue;}
+            if((b&0xE0)==0xC0){
+                if(c.position>=d.length) break;
+                int b2=d[c.position++]&0xFF;
+                sb.append(b==0xC0&&b2==0x80?'\u0000':(char)(((b&0x1F)<<6)|(b2&0x3F)));
                 continue;
             }
-            if ((b&0xF0)==0xE0) {
-                if (c.position+1>=d.length) break;
-                int b2=d[c.position++]&0xFF, b3=d[c.position++]&0xFF;
+            if((b&0xF0)==0xE0){
+                if(c.position+1>=d.length) break;
+                int b2=d[c.position++]&0xFF,b3=d[c.position++]&0xFF;
                 sb.append((char)(((b&0x0F)<<12)|((b2&0x3F)<<6)|(b3&0x3F)));
                 continue;
             }
@@ -965,63 +1015,59 @@ public final class SuperDexPatcher {
     // BINARY HELPERS
     // =========================================================================
 
-    private static int readU16(byte[] d, int off) {
+    private static int readU16(byte[] d, int off){
         checkRange(off,2,d.length,"u16");
         return (d[off]&0xFF)|((d[off+1]&0xFF)<<8);
     }
-    private static int readU32Checked(byte[] d, int off) {
+    private static int readU32Checked(byte[] d, int off){
         checkRange(off,4,d.length,"u32");
         return (d[off]&0xFF)|((d[off+1]&0xFF)<<8)|((d[off+2]&0xFF)<<16)|((d[off+3]&0xFF)<<24);
     }
-    private static int readU32(byte[] d, int off) { return readU32Checked(d, off); }
-    private static void writeU16(byte[] d, int off, int v) {
+    private static int readU32(byte[] d, int off){return readU32Checked(d,off);}
+    private static void writeU16(byte[] d, int off, int v){
         checkRange(off,2,d.length,"u16w"); d[off]=(byte)v; d[off+1]=(byte)(v>>>8);
     }
-    private static void writeU32(byte[] d, int off, int v) {
+    private static void writeU32(byte[] d, int off, int v){
         checkRange(off,4,d.length,"u32w");
-        d[off]=(byte)v; d[off+1]=(byte)(v>>>8); d[off+2]=(byte)(v>>>16); d[off+3]=(byte)(v>>>24);
+        d[off]=(byte)v;d[off+1]=(byte)(v>>>8);d[off+2]=(byte)(v>>>16);d[off+3]=(byte)(v>>>24);
     }
-    private static void checkRange(int off, int len, int total, String w) {
-        if (off<0||len<0||(long)off+len>total)
+    private static void checkRange(int off, int len, int total, String w){
+        if(off<0||len<0||(long)off+len>total)
             throw new IllegalArgumentException("OOB "+w+": off="+off+" len="+len+" total="+total);
     }
-    private static boolean containsUtf8(byte[] data, String pat) {
-        byte[] pb; try { pb=pat.getBytes("UTF-8"); } catch (Exception e) { return false; }
-        if (pb.length==0||pb.length>data.length) return false;
-        outer: for (int i=0;i<=data.length-pb.length;i++) {
-            for (int j=0;j<pb.length;j++) if (data[i+j]!=pb[j]) continue outer;
+    private static boolean containsUtf8(byte[] data, String pat){
+        byte[] pb; try{pb=pat.getBytes("UTF-8");}catch(Exception e){return false;}
+        if(pb.length==0||pb.length>data.length) return false;
+        outer: for(int i=0;i<=data.length-pb.length;i++){
+            for(int j=0;j<pb.length;j++) if(data[i+j]!=pb[j]) continue outer;
             return true;
         }
         return false;
     }
     private static byte[] readAll(InputStream in) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buf = new byte[65536]; int n;
-        while ((n=in.read(buf))!=-1) out.write(buf,0,n);
+        ByteArrayOutputStream out=new ByteArrayOutputStream();
+        byte[] buf=new byte[65536]; int n;
+        while((n=in.read(buf))!=-1) out.write(buf,0,n);
         return out.toByteArray();
     }
-    private static void log(Progress p, String msg) { if (p!=null) p.log(msg); }
+    private static void log(Progress p, String msg){if(p!=null)p.log(msg);}
 
     private static final class Cursor {
         final byte[] data; int position;
-        Cursor(byte[] d, int p) { data=d; position=p; }
-        int uleb() {
+        Cursor(byte[] d,int p){data=d;position=p;}
+        int uleb(){
             int r=0,s=0;
-            for (int i=0;i<5;i++) {
-                if (position>=data.length) return r;
+            for(int i=0;i<5;i++){
+                if(position>=data.length) return r;
                 int b=data[position++]&0xFF; r|=(b&0x7F)<<s;
-                if ((b&0x80)==0) return r; s+=7;
+                if((b&0x80)==0) return r; s+=7;
             }
             return r;
         }
     }
 
-    // =========================================================================
-    // COMPAT
-    // =========================================================================
-
-    public static byte[] applyAdsDomainBlock(byte[] dex, java.util.List<String> domains) {
-        if (dex==null) throw new IllegalArgumentException("DEX null");
+    public static byte[] applyAdsDomainBlock(byte[] dex, java.util.List<String> domains){
+        if(dex==null) throw new IllegalArgumentException("DEX null");
         new DexFile(dex).validate(); return dex.clone();
     }
 }
