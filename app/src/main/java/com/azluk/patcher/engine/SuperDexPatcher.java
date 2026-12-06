@@ -503,8 +503,20 @@ public final class SuperDexPatcher {
                             if (targets.contains(mid)) {
                                 int sz = OPCODE_UNITS[op];
                                 if (sz > 0 && u+sz <= code.insnsSize) {
-                                    for (int x = 0; x < sz*2; x++) out[code.insnsOffset+u*2+x] = 0;
-                                    nops++; u += sz; continue;
+                                    // LP CRITICAL FIX: NEVER nop an invoke whose return value
+                                    // is consumed by move-result (0x0A), move-result-wide (0x0B),
+                                    // or move-result-object (0x0C). Zeroing such an invoke leaves
+                                    // garbage in the result register → NPE/VerifyError → crash.
+                                    // Only nop "fire and forget" calls (void or ignored return).
+                                    int nextU = u + sz;
+                                    boolean returnConsumed = nextU < code.insnsSize &&
+                                        (readU16(out, code.insnsOffset + nextU*2) & 0xFF) >= 0x0A &&
+                                        (readU16(out, code.insnsOffset + nextU*2) & 0xFF) <= 0x0C;
+                                    if (!returnConsumed) {
+                                        for (int x = 0; x < sz*2; x++) out[code.insnsOffset+u*2+x] = 0;
+                                        nops++;
+                                    }
+                                    u += sz; continue;
                                 }
                             }
                         }
