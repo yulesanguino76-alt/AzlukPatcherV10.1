@@ -1,61 +1,41 @@
 package com.azluk.patcher.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.lazy.LazyColumn // <--- AGREGADO
-import androidx.compose.foundation.lazy.items      // <--- AGREGADO
 import com.azluk.patcher.core.AppScanner
 import com.azluk.patcher.viewmodel.MainViewModel
-import com.azluk.patcher.viewmodel.PatchResult
 
 @Composable
 fun HomeScreen(
-    apps: List<AppScanner.ScanResult>, // Tipo explícito para evitar errores de inferencia
+    apps: List<AppScanner.ScanResult>,
     viewModel: MainViewModel,
-    context: android.content.Context
+    onAppClick: (String) -> Unit
 ) {
-    val uiState by viewModel.uiState.collectAsState()
-
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Text(text = "Azluk Patcher V10.2 - Fixed", style = MaterialTheme.typography.headlineSmall)
-        
-        Spacer(modifier = Modifier.height(16.dp))
-
-        LazyColumn {
+    Scaffold(
+        topBar = {
+            TopAppBar(title = { Text("Azluk Patcher V10.2") })
+        }
+    ) { paddingValues ->
+        LazyColumn(modifier = Modifier.padding(paddingValues)) {
             items(apps) { app ->
                 Card(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .clickable { onAppClick(app.packageName) },
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
                 ) {
-                    Row(modifier = Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(text = app.appName, modifier = Modifier.weight(1f))
-                        
-                        Button(
-                            onClick = {
-                                viewModel.patchApp(
-                                    context = context,
-                                    sourcePath = app.packagePath,
-                                    targetDir = "/storage/emulated/0/AzlukPatched/",
-                                    patches = listOf("REMOVE_ADS")
-                                )
-                            },
-                            enabled = uiState == null
-                        ) {
-                            Text(if (uiState != null) "Patching..." else "Patch")
-                        }
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(text = app.appName ?: "Unknown App", style = MaterialTheme.typography.titleMedium)
+                        Text(text = app.packageName, style = MaterialTheme.typography.bodySmall)
                     }
                 }
-            }
-        }
-
-        // Mostrar Snackbar si hay estado
-        uiState?.let { result ->
-            SnackbarHost(hostState = androidx.compose.material3.SnackbarHostState()) {
-                Snackbar(content = { Text(result.message) })
             }
         }
     }
