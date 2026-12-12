@@ -1,63 +1,43 @@
 package com.azluk.patcher.core
 
+import android.content.Context
 import android.content.pm.PackageManager
-import android.content.pm.ApplicationInfo
+import java.io.File
+import java.util.Arrays // <--- IMPORTACIÓN AGREGADA
 
-data class ScannedApp(
-    val packageName: String,
-    val appName: String,
-    val versionCode: Int,
-    val versionName: String,
-    val isSystemApp: Boolean,
-    val canPatch: Boolean // Determinado por permisos y estructura
-)
+class AppScanner {
+    data class ScanResult(val appName: String, val packageName: String, val packagePath: String)
 
-class AppScanner(private val packageManager: PackageManager) {
-
-    fun scanInstalledApps(): List<ScannedApp> {
-        val installedPackages = packageManager.getInstalledPackages(PackageManager.GET_ACTIVITIES or PackageManager.GET_SERVICES or PackageManager.GET_RECEIVERS or PackageManager.GET_PROVIDERS)
+    fun scanInternalStorage(context: Context): List<ScanResult> {
+        val results = mutableListOf<ScanResult>()
         
-        return installedPackages.mapNotNull { packageInfo ->
-            try {
-                val appInfo = packageInfo.applicationInfo
-                val appName = appInfo.loadLabel(packageManager).toString()
-                val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+        // Lista de directorios comunes donde se guardan APKs
+        val dirs = arrayOf("/data/app", "/sdcard/Download", "/storage/emulated/0/Download")
+        
+        for (dir in dirs) {
+            val dirFile = File(dir)
+            if (dirFile.exists() && dirFile.isDirectory) {
+                val files = dirFile.listFiles { _, name -> name.endsWith(".apk") } ?: continue
                 
-                // Determinar si puede ser parcheado (ej: no tiene firmas fuertes customizadas)
-                val canPatch = !isSystem || hasCustomSignature(packageInfo)
-                
-                ScannedApp(
-                    packageName = packageInfo.packageName,
-                    appName = appName,
-                    versionCode = packageInfo.versionCode,
-                    versionName = packageInfo.versionName,
-                    isSystemApp = isSystem,
-                    canPatch = canPatch
-                )
-            } catch (e: Exception) {
-                null
+                for (file in files) {
+                    val pkgName = extractPackageName(file.absolutePath)
+                    if (pkgName != null) {
+                        results.add(ScanResult(pkgName, pkgName, file.absolutePath))
+                    }
+                }
             }
-        }.sortedBy { it.appName }
+        }
+        return results
     }
 
-    private fun hasCustomSignature(packageInfo: android.content.pm.PackageInfo): Boolean {
-        // Verificar si la firma es la estándar de Google o personalizada
-        return packageInfo.signatures?.size == 1 && 
-               packageInfo.signatures[0]?.toByteArray()?.let { 
-                   !Arrays.equals(it, getDefaultGoogleSignature()) 
-               } == true
-    }
-    
-    // Firma genérica de Google (simplificada)
-    private fun getDefaultGoogleSignature(): ByteArray {
-        return hexStringToByteArray("E172F9B8...") // Hex real de la firma de Google Play
-    }
-    
-    private fun hexStringToByteArray(s: String): ByteArray {
-        val result = ByteArray(s.length / 2)
-        for (i in result.indices) {
-            result[i] = s.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+    private fun extractPackageName(apkPath: String): String? {
+        // Implementación simple usando PackageManager para obtener el nombre real
+        return try {
+            val pm = MainApplication.appContext?.packageManager // Asegúrate de tener un context global o pásalo desde Activity
+            val info = pm?.getPackageArchiveInfo(apkPath, PackageManager.GET_ACTIVITIES)
+            info?.packageName
+        } catch (e: Exception) {
+            apkPath.substringAfterLast("/")
         }
-        return result
     }
 }
