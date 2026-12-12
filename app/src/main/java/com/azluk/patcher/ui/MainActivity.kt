@@ -13,12 +13,13 @@ import androidx.compose.ui.Modifier
 import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import com.azluk.patcher.core.AppScanner
+import com.azluk.patcher.ui.screens.DetailScreen
+import com.azluk.patcher.ui.screens.HomeScreen
 import com.azluk.patcher.viewmodel.MainViewModel
 import java.io.File
 
 class MainActivity : ComponentActivity() {
     
-    // Instancia del ViewModel
     private val viewModel: MainViewModel by lazy { MainViewModel() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -29,7 +30,6 @@ class MainActivity : ComponentActivity() {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     var apps by remember { mutableStateOf<List<AppScanner.ScanResult>>(emptyList()) }
                     
-                    // Escaneamos al inicio
                     LaunchedEffect(Unit) {
                         viewModel.scanApps(this@MainActivity) { scannedApps ->
                             apps = scannedApps
@@ -37,23 +37,21 @@ class MainActivity : ComponentActivity() {
                     }
 
                     NavHost(navController = rememberNavController(), startDestination = "home") {
-                        // RUTA HOME CORREGIDA
                         composable("home") {
                             HomeScreen(
-                                apps = apps, // Pasamos la lista aquí
-                                viewModel = viewModel, // Y el ViewModel aquí
-                                context = this@MainActivity // Y el contexto aquí
+                                apps = apps,
+                                viewModel = viewModel,
+                                onAppClick = { pkg ->
+                                    navController.navigate("detail/$pkg")
+                                }
                             )
                         }
 
-                        // RUTA DETALLE CORREGIDA
                         composable(
                             route = "detail/{pkg}",
                             arguments = listOf(navArgument("pkg") { type = NavType.StringType })
                         ) { backStackEntry ->
                             val pkg = backStackEntry.arguments?.getString("pkg")
-                            
-                            // Buscamos la app en la lista para obtener sus detalles
                             val selectedApp = apps.find { it.packageName == pkg }
                             
                             if (selectedApp != null) {
@@ -63,7 +61,7 @@ class MainActivity : ComponentActivity() {
                                     onBack = { navController.popBackStack() },
                                     context = this@MainActivity
                                 )
-            } else {
+                            } else {
                                 Text("App not found in list")
                             }
                         }
