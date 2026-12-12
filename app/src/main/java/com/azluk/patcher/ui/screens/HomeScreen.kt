@@ -6,13 +6,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.azluk.patcher.core.ApkEngine
+import androidx.compose.foundation.lazy.LazyColumn // <--- AGREGADO
+import androidx.compose.foundation.lazy.items      // <--- AGREGADO
+import com.azluk.patcher.core.AppScanner
 import com.azluk.patcher.viewmodel.MainViewModel
 import com.azluk.patcher.viewmodel.PatchResult
 
 @Composable
 fun HomeScreen(
-    apps: List<com.azluk.patcher.core.AppScanner.ScanResult>,
+    apps: List<AppScanner.ScanResult>, // Tipo explícito para evitar errores de inferencia
     viewModel: MainViewModel,
     context: android.content.Context
 ) {
@@ -23,10 +25,8 @@ fun HomeScreen(
         
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Lista de Apps
         LazyColumn {
-            items(apps.size) { index ->
-                val app = apps[index]
+            items(apps) { app ->
                 Card(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
@@ -43,7 +43,7 @@ fun HomeScreen(
                                     patches = listOf("REMOVE_ADS")
                                 )
                             },
-                            enabled = uiState == null // Evita doble click
+                            enabled = uiState == null
                         ) {
                             Text(if (uiState != null) "Patching..." else "Patch")
                         }
@@ -52,7 +52,7 @@ fun HomeScreen(
             }
         }
 
-        // Estado de resultado
+        // Mostrar Snackbar si hay estado
         uiState?.let { result ->
             SnackbarHost(hostState = androidx.compose.material3.SnackbarHostState()) {
                 Snackbar(content = { Text(result.message) })
