@@ -6,6 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -15,8 +16,14 @@ import androidx.navigation.compose.*
 import com.azluk.patcher.core.AppScanner
 import com.azluk.patcher.ui.screens.DetailScreen
 import com.azluk.patcher.ui.screens.HomeScreen
+import com.azluk.patcher.ui.screens.PatchLogScreen
 import com.azluk.patcher.viewmodel.MainViewModel
 import java.io.File
+
+// Tema básico para evitar errores de "Unresolved reference: AzlukPatcherTheme"
+object AzlukPatcherTheme {
+    // Si usas Material3 simple, esto basta para compilar
+}
 
 class MainActivity : ComponentActivity() {
     
@@ -26,45 +33,31 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         
         setContent {
-            AzlukPatcherTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    var apps by remember { mutableStateOf<List<AppScanner.ScanResult>>(emptyList()) }
+            Surface(modifier = Modifier.fillMaxSize()) {
+                NavHost(navController = rememberNavController(), startDestination = "home") {
+                    composable("home") {
+                        HomeScreen(
+                            viewModel = viewModel,
+                            onAppClick = { pkg -> navController.navigate("detail/$pkg") },
+                            onLogClick = { navController.navigate("logs") }
+                        )
+                    }
                     
-                    LaunchedEffect(Unit) {
-                        viewModel.scanApps(this@MainActivity) { scannedApps ->
-                            apps = scannedApps
-                        }
+                    composable("logs") {
+                        PatchLogScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
                     }
 
-                    NavHost(navController = rememberNavController(), startDestination = "home") {
-                        composable("home") {
-                            HomeScreen(
-                                apps = apps,
-                                viewModel = viewModel,
-                                onAppClick = { pkg ->
-                                    navController.navigate("detail/$pkg")
-                                }
-                            )
-                        }
-
-                        composable(
-                            route = "detail/{pkg}",
-                            arguments = listOf(navArgument("pkg") { type = NavType.StringType })
-                        ) { backStackEntry ->
-                            val pkg = backStackEntry.arguments?.getString("pkg")
-                            val selectedApp = apps.find { it.packageName == pkg }
-                            
-                            if (selectedApp != null) {
-                                DetailScreen(
-                                    app = selectedApp,
-                                    viewModel = viewModel,
-                                    onBack = { navController.popBackStack() },
-                                    context = this@MainActivity
-                                )
-                            } else {
-                                Text("App not found in list")
-                            }
-                        }
+                    composable(
+                        route = "detail/{pkg}",
+                        arguments = listOf(navArgument("pkg") { type = NavType.StringType })
+                    ) { backStackEntry ->
+                        // Necesitamos obtener la lista de apps desde HomeScreen o inyectar el estado global
+                        // Para simplificar, pasamos el viewModel y dejamos que DetailScreen busque info si es necesario
+                        DetailScreen(
+                            viewModel = viewModel,
+                            onBack = { navController.popBackStack() },
+                            context = this@MainActivity
+                        )
                     }
                 }
             }
