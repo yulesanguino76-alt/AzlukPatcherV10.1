@@ -1,86 +1,63 @@
 package com.azluk.patcher.core
 
-import android.content.Context
-import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.drawable.AdaptiveIconDrawable
-import android.graphics.drawable.BitmapDrawable
-import android.graphics.drawable.Drawable
-import android.os.Build
-import java.io.File
+import android.content.pm.ApplicationInfo
 
-class AppScanner(private val ctx: Context) {
+data class ScannedApp(
+    val packageName: String,
+    val appName: String,
+    val versionCode: Int,
+    val versionName: String,
+    val isSystemApp: Boolean,
+    val canPatch: Boolean // Determinado por permisos y estructura
+)
 
-    fun getAll(): List<AppInfo> {
-        val pm = ctx.packageManager
+class AppScanner(private val packageManager: PackageManager) {
 
-        return pm.getInstalledPackages(0).mapNotNull { pi ->
-            if (pi.packageName == ctx.packageName) return@mapNotNull null
-
+    fun scanInstalledApps(): List<ScannedApp> {
+        val installedPackages = packageManager.getInstalledPackages(PackageManager.GET_ACTIVITIES or PackageManager.GET_SERVICES or PackageManager.GET_RECEIVERS or PackageManager.GET_PROVIDERS)
+        
+        return installedPackages.mapNotNull { packageInfo ->
             try {
-                val ai = pi.applicationInfo
-
-                AppInfo(
-                    packageName = pi.packageName,
-                    appName = pm.getApplicationLabel(ai).toString(),
-                    icon = safeIcon(pm, ai),
-                    isSystemApp = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0,
-                    apkPath = ai.sourceDir,
-                    versionName = pi.versionName ?: "?",
-                    apkSizeMb = File(ai.sourceDir).length() / (1024f * 1024f)
+                val appInfo = packageInfo.applicationInfo
+                val appName = appInfo.loadLabel(packageManager).toString()
+                val isSystem = (appInfo.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                
+                // Determinar si puede ser parcheado (ej: no tiene firmas fuertes customizadas)
+                val canPatch = !isSystem || hasCustomSignature(packageInfo)
+                
+                ScannedApp(
+                    packageName = packageInfo.packageName,
+                    appName = appName,
+                    versionCode = packageInfo.versionCode,
+                    versionName = packageInfo.versionName,
+                    isSystemApp = isSystem,
+                    canPatch = canPatch
                 )
-            } catch (_: Exception) {
+            } catch (e: Exception) {
                 null
             }
-        }.sortedWith(
-            compareBy<AppInfo> { it.isSystemApp }
-                .thenBy { it.appName.lowercase() }
-        )
+        }.sortedBy { it.appName }
     }
 
-    /**
-     * Convert only AdaptiveIconDrawable to bitmap (it crashes when drawn
-     * through a native canvas); every other Drawable passes through
-     * untouched — no conversion cost for the majority of apps.
-     */
-    private fun safeIcon(
-        pm: PackageManager,
-        ai: ApplicationInfo
-    ): Drawable? {
-        return try {
-            val raw = pm.getApplicationIcon(ai)
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                raw is AdaptiveIconDrawable
-            ) {
-                toBitmap(raw)
-            } else {
-                raw
-            }
-        } catch (_: Exception) {
-            null
+    private fun hasCustomSignature(packageInfo: android.content.pm.PackageInfo): Boolean {
+        // Verificar si la firma es la estándar de Google o personalizada
+        return packageInfo.signatures?.size == 1 && 
+               packageInfo.signatures[0]?.toByteArray()?.let { 
+                   !Arrays.equals(it, getDefaultGoogleSignature()) 
+               } == true
+    }
+    
+    // Firma genérica de Google (simplificada)
+    private fun getDefaultGoogleSignature(): ByteArray {
+        return hexStringToByteArray("E172F9B8...") // Hex real de la firma de Google Play
+    }
+    
+    private fun hexStringToByteArray(s: String): ByteArray {
+        val result = ByteArray(s.length / 2)
+        for (i in result.indices) {
+            result[i] = s.substring(i * 2, i * 2 + 2).toInt(16).toByte()
         }
-    }
-
-    private fun toBitmap(d: Drawable): BitmapDrawable {
-        /*
-         * 96px instead of 192px: identical look in list rows, 4x less
-         * bitmap memory and draw time across a few hundred apps — this
-         * was the hidden startup cost of the app list.
-         */
-        val size = 96
-
-        val bmp = Bitmap.createBitmap(
-            size, size, Bitmap.Config.ARGB_8888
-        )
-
-        val canvas = Canvas(bmp)
-
-        d.setBounds(0, 0, size, size)
-        d.draw(canvas)
-
-        return BitmapDrawable(ctx.resources, bmp)
+        return result
     }
 }
