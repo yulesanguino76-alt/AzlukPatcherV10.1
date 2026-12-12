@@ -14,7 +14,7 @@ fun DetailScreen(
     app: AppScanner.ScanResult,
     viewModel: MainViewModel,
     onBack: () -> Unit,
-    context: android.content.Context // Necesario para pasar al ViewModel
+    context: android.content.Context 
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
@@ -28,7 +28,6 @@ fun DetailScreen(
 
         Button(
             onClick = {
-                // Llamamos a la función única y correcta
                 viewModel.patchApp(
                     context = context,
                     sourcePath = app.packagePath,
@@ -45,7 +44,6 @@ fun DetailScreen(
         }
         
         uiState.message?.let { msg ->
-            SnackbarHost(hostState = androidx.compose.material3.SnackbarHostState()) {}
             Text(text = msg, color = MaterialTheme.colorScheme.primary)
         }
     }
