@@ -3,47 +3,50 @@ package com.azluk.patcher.ui.screens
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import com.azluk.patcher.core.ApkEngine
+import com.azluk.patcher.core.AppScanner
 import com.azluk.patcher.viewmodel.MainViewModel
+import java.io.File
 
 @Composable
 fun DetailScreen(
-    path: String,
+    app: AppScanner.ScanResult,
     viewModel: MainViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    context: android.content.Context // Necesario para pasar al ViewModel
 ) {
-    var isPatching by remember { mutableStateOf(false) }
-    var patchStatus by remember { mutableStateOf<String?>(null) }
+    val uiState by viewModel.uiState.collectAsState()
 
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        Text(text = "Details for: $path", style = MaterialTheme.typography.headlineSmall)
-        
+    Column(modifier = Modifier.padding(16.dp)) {
+        Text(text = "Details: ${app.appName}", style = MaterialTheme.typography.headlineSmall)
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(text = "Package: ${app.packageName}")
+        Text(text = "Path: ${app.packagePath}")
+
         Spacer(modifier = Modifier.height(16.dp))
-        
+
         Button(
             onClick = {
-                isPatching = true
-                patchStatus = null
+                // Llamamos a la función única y correcta
                 viewModel.patchApp(
-                    context = /* Pass your context here */, 
-                    sourcePath = path, 
-                    targetDir = /* Your target dir */,
-                    patches = listOf("REMOVE_ADS")
-                ) { success ->
-                    isPatching = false
-                    patchStatus = if (success) "Success!" else "Failed"
-                }
+                    context = context,
+                    sourcePath = app.packagePath,
+                    targetDir = "/storage/emulated/0/AzlukPatches/"
+                )
             },
-            enabled = !isPatching
+            enabled = !uiState.isPatching
         ) {
-            Text(if (isPatching) "Patching..." else "Patch App")
+            Text(if (uiState.isPatching) "Processing..." else "Patch App")
         }
 
-        patchStatus?.let {
-            Text(it, color = if (it == "Success!") MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+        if (uiState.isPatching) {
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
+        }
+        
+        uiState.message?.let { msg ->
+            SnackbarHost(hostState = androidx.compose.material3.SnackbarHostState()) {}
+            Text(text = msg, color = MaterialTheme.colorScheme.primary)
         }
     }
 }
