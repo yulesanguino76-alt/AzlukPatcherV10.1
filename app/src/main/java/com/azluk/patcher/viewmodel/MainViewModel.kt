@@ -42,7 +42,6 @@ class MainViewModel : ViewModel() {
                 val outputName = "Patched_$fileName"
                 val outputPath = "$targetDir/$outputName"
 
-                // Llamada segura al motor
                 val success = apkEngine.repackApk(sourcePath, outputPath)
                 
                 if (success) {
